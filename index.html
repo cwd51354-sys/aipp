@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>2026 AI 주식 대시보드</title>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+    <style>
+        :root { --bg: #121212; --panel: #1e1e1e; --text: #e0e0e0; --blue: #4A90E2; --red: #e74c3c; --green: #2ecc71; --yellow: #f1c40f; }
+        body { font-family: 'Pretendard', sans-serif; background: var(--bg); color: var(--text); padding: 20px; margin: 0; }
+        .container { display: flex; flex-direction: column; gap: 20px; max-width: 1600px; margin: 0 auto; }
+        .panel { background: var(--panel); padding: 25px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+        
+        .top-bar { display: flex; justify-content: space-between; align-items: center; }
+        input { padding: 12px; border-radius: 6px; border: 1px solid #333; background: #2a2a2a; color: white; outline: none; width: 200px; }
+        button { padding: 10px 18px; border-radius: 6px; border: none; cursor: pointer; font-weight: bold; transition: 0.2s; margin-left: 5px; }
+        button:hover { filter: brightness(1.2); }
+        .btn-blue { background: var(--blue); color: white; }
+        .btn-green { background: var(--green); color: white; }
+        .btn-orange { background: #f39c12; color: white; }
+        .btn-red { background: var(--red); color: white; }
+        .btn-gray { background: #3d3d3d; color: white; }
+        
+        #mainChart { height: 650px; width: 100%; }
+
+        .portfolio-form { display: flex; gap: 10px; margin-bottom: 25px; flex-wrap: wrap; align-items: center; background: #252525; padding: 20px; border-radius: 10px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 15px; text-align: right; border-bottom: 1px solid #333; }
+        th:first-child, td:first-child { text-align: left; }
+        .krw { font-size: 0.85em; color: #888; display: block; margin-top: 4px; }
+        .profit { color: var(--red); font-weight: bold; }
+        .loss { color: #3498db; font-weight: bold; }
+
+        /* 🚨 알람 팝업 (Toast) 스타일 */
+        #alarmContainer { position: fixed; bottom: 30px; right: 30px; display: flex; flex-direction: column; gap: 10px; z-index: 9999; }
+        .toast { padding: 20px; border-radius: 10px; box-shadow: 0 8px 20px rgba(0,0,0,0.6); font-weight: bold; min-width: 280px; animation: slideIn 0.5s ease-out; color: white; border: 1px solid rgba(255,255,255,0.2); }
+        .toast-sell { background: linear-gradient(135deg, #ff4757, #ff6b81); } /* 매도(상단돌파) 알람 */
+        .toast-buy { background: linear-gradient(135deg, #2ed573, #7bed9f); color: #121212; } /* 매수(하단근접) 알람 */
+        .toast-close { float: right; cursor: pointer; opacity: 0.8; font-size: 1.2em; line-height: 1; }
+        .toast-close:hover { opacity: 1; }
+        @keyframes slideIn { from { transform: translateX(120%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="panel top-bar">
+        <div>
+            <input type="text" id="tickerInput" placeholder="종목코드 (예: TSLA)" onkeypress="if(event.key === 'Enter') searchStock()">
+            <button class="btn-blue" onclick="searchStock()">AI 분석</button>
+        </div>
+        <div>
+            <button class="btn-gray" onclick="setTimeframe('minute')">15분봉</button>
+            <button class="btn-gray" onclick="setTimeframe('day')">일봉</button>
+            <button class="btn-gray" onclick="setTimeframe('week')">주봉</button>
+            <button class="btn-gray" onclick="setTimeframe('month')">월봉</button>
+        </div>
+    </div>
+
+    <div class="panel">
+        <div id="mainChart"></div>
+    </div>
+
+    <div class="panel">
+        <h3>💼 포트폴리오 관리 <span id="exchangeRateView" style="font-size: 0.6em; color: var(--yellow); margin-left: 10px;"></span></h3>
+        <div class="portfolio-form">
+            <input type="text" id="pTicker" placeholder="TICKER (예: NVDA)">
+            <input type="text" id="pName" placeholder="종목명">
+            <input type="number" id="pAmount" placeholder="보유수량">
+            <input type="number" id="pPrice" placeholder="평단가($)">
+            <button class="btn-green" onclick="saveStock()">저장 / 수정</button>
+        </div>
+        <table>
+            <thead>
+                <tr>
+                    <th>종목</th>
+                    <th>보유량</th>
+                    <th>평단가</th>
+                    <th>현재가</th>
+                    <th>수익률</th>
+                    <th>관리</th>
+                </tr>
+            </thead>
+            <tbody id="portfolioList"></tbody>
+        </table>
+    </div>
+</div>
+
+<div id="alarmContainer"></div>
+
+<script>
+    let myChart = echarts.init(document.getElementById('mainChart'));
+    let globalRate = 1450;
+    let currentTf = 'day';
+
+    // 🚨 알람 발생 로직
+    function checkAlarm(data) {
+        if (!data || !data.candles || data.candles.length === 0) return;
+        
+        const last = data.candles[data.candles.length - 1]; // 가장 최신 캔들(현재가)
+        const container = document.getElementById('alarmContainer');
+        container.innerHTML = ''; // 화면에 알람이 도배되지 않도록 기존 알람 제거
+
+        let alarmClass = '';
+        let title = '';
+        let msg = '';
+
+        // 현재가가 저항선(상단)을 뚫었을 때 -> 매도 알람
+        if (last.close >= last.trend_high) {
+            alarmClass = 'toast-sell';
+            title = `🚨 [${data.ticker}] 상단 돌파!`;
+            msg = `$${last.close.toFixed(2)} (₩${Math.round(last.close * globalRate).toLocaleString()})<br><small style="font-weight:normal; margin-top:5px; display:block;">단기 과열 구간입니다. 매도를 검토하세요.</small>`;
+        } 
+        // 현재가가 지지선(하단) 아래로 떨어졌을 때 -> 매수 알람
+        else if (last.close <= last.trend_low) {
+            alarmClass = 'toast-buy';
+            title = `🛒 [${data.ticker}] 지지선 근접!`;
+            msg = `$${last.close.toFixed(2)} (₩${Math.round(last.close * globalRate).toLocaleString()})<br><small style="font-weight:normal; margin-top:5px; display:block;">저점 매수(물타기)를 검토해 볼 시점입니다.</small>`;
+        }
+
+        // 조건에 맞으면 화면에 토스트 팝업 띄우기
+        if (alarmClass) {
+            const toast = document.createElement('div');
+            toast.className = `toast ${alarmClass}`;
+            toast.innerHTML = `<span class="toast-close" onclick="this.parentElement.remove()">✖</span>
+                               <div style="font-size: 1.1em; margin-bottom: 8px;">${title}</div>
+                               <div>${msg}</div>`;
+            container.appendChild(toast);
+            
+            // 8초 후 알람 자동 제거
+            setTimeout(() => { if (toast.parentElement) toast.remove(); }, 8000);
+        }
+    }
+
+    function renderChart(data) {
+        if (!data || data.status === 'error' || !data.candles || data.candles.length === 0) {
+            myChart.clear();
+            myChart.setOption({ title: { text: '데이터를 불러올 수 없습니다.', left: 'center', top: 'center', textStyle: {color: '#888'} } });
+            return;
+        }
+
+        const dates = data.candles.map(c => c.date);
+        const candleValues = data.candles.map(c => [c.open, c.close, c.low, c.high]);
+
+        const option = {
+            backgroundColor: '#1e1e1e',
+            title: { text: `${data.ticker} - ${currentTf.toUpperCase()}`, left: 'center', top: 10, textStyle: {color: '#fff'} },
+            tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+            grid: { right: 160, left: 60, bottom: 120, top: 80, containLabel: true },
+            
+            xAxis: { 
+                type: 'category', 
+                data: dates, 
+                axisLine: { lineStyle: { color: '#555' } },
+                axisLabel: { color: '#aaa', margin: 20, rotate: currentTf === 'minute' ? 30 : 0 }
+            },
+            yAxis: { 
+                type: 'value', 
+                scale: true, 
+                position: 'right',
+                min: (v) => v.min * 0.98,
+                max: (v) => v.max * 1.02,
+                axisLabel: { 
+                    formatter: (val) => `$${val.toFixed(1)}\n₩${Math.round(val * globalRate).toLocaleString()}`,
+                    color: '#f1c40f',
+                    margin: 30
+                },
+                splitLine: { lineStyle: { color: '#333' } }
+            },
+            
+            dataZoom: [
+                { type: 'inside', xAxisIndex: [0], start: 0, end: 100 },
+                { type: 'inside', yAxisIndex: [0], zoomOnMouseWheel: true },
+                { type: 'slider', xAxisIndex: [0], bottom: 40, start: 80, end: 100, height: 25, textStyle: { color: '#ccc' } }, 
+                { type: 'slider', yAxisIndex: [0], right: 40, start: 0, end: 100, width: 25 }
+            ],
+            series: [
+                { name: '주가', type: 'candlestick', data: candleValues, itemStyle: { color: '#e74c3c', color0: '#3498db', borderColor: '#e74c3c', borderColor0: '#3498db' } },
+                { name: 'SMA5', type: 'line', data: data.candles.map(c => c.sma5 || null), symbol: 'none', lineStyle: {color: '#f1c40f', opacity: 0.6} },
+                { name: '저항', type: 'line', data: data.candles.map(c => c.trend_high || null), symbol: 'none', lineStyle: {type: 'dashed', color: '#e74c3c', opacity: 0.4} },
+                { name: '지지', type: 'line', data: data.candles.map(c => c.trend_low || null), symbol: 'none', lineStyle: {type: 'dashed', color: '#2ecc71', opacity: 0.4} }
+            ]
+        };
+        myChart.setOption(option, true);
+
+        // 차트 렌더링 직후 알람 체크 실행!
+        checkAlarm(data);
+    }
+
+    function loadPortfolio() {
+        fetch('http://127.0.0.1:8000/api/my-stocks')
+            .then(res => res.json())
+            .then(data => {
+                if(!data || !data.portfolio) return; 
+                globalRate = data.exchange_rate || 1450;
+                document.getElementById('exchangeRateView').innerText = `(현재 환율: ₩${globalRate.toLocaleString()})`;
+                const list = document.getElementById('portfolioList');
+                list.innerHTML = '';
+                
+                data.portfolio.forEach(s => {
+                    const profitRate = s.avg_price > 0 ? ((s.current_price - s.avg_price) / s.avg_price * 100).toFixed(2) : "0.00";
+                    list.innerHTML += `
+                        <tr>
+                            <td><b>${s.name}</b><br><small>${s.ticker}</small></td>
+                            <td>${s.amount} 주</td>
+                            <td>$${s.avg_price}<span class="krw">₩${Math.round(s.avg_price * globalRate).toLocaleString()}</span></td>
+                            <td>$${s.current_price.toFixed(2)}<span class="krw">₩${Math.round(s.current_price * globalRate).toLocaleString()}</span></td>
+                            <td class="${profitRate >= 0 ? 'profit' : 'loss'}">${profitRate >= 0 ? '+' : ''}${profitRate}%</td>
+                            <td>
+                                <button class="btn-orange" onclick="editForm('${s.ticker}', '${s.name}', ${s.amount}, ${s.avg_price})">수정</button>
+                                <button class="btn-red" onclick="deleteStock('${s.ticker}')">삭제</button>
+                            </td>
+                        </tr>`;
+                });
+            })
+            .catch(err => console.error("포트폴리오 에러:", err));
+    }
+
+    function saveStock() {
+        const item = {
+            ticker: document.getElementById('pTicker').value.toUpperCase(),
+            name: document.getElementById('pName').value,
+            amount: parseFloat(document.getElementById('pAmount').value),
+            avg_price: parseFloat(document.getElementById('pPrice').value)
+        };
+        if(!item.ticker || isNaN(item.amount) || isNaN(item.avg_price)) return alert("정보를 모두 올바르게 입력하세요.");
+        fetch('http://127.0.0.1:8000/api/my-stocks', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(item) })
+            .then(() => { loadPortfolio(); ['pTicker', 'pName', 'pAmount', 'pPrice'].forEach(id => document.getElementById(id).value = ''); });
+    }
+
+    function editForm(t, n, a, p) {
+        document.getElementById('pTicker').value = t; document.getElementById('pName').value = n;
+        document.getElementById('pAmount').value = a; document.getElementById('pPrice').value = p;
+        window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+    }
+
+    function deleteStock(ticker) {
+        if(confirm(`${ticker} 삭제할까요?`)) { fetch(`http://127.0.0.1:8000/api/my-stocks/${ticker}`, { method: 'DELETE' }).then(() => loadPortfolio()); }
+    }
+
+    function searchStock() {
+        const t = document.getElementById('tickerInput').value.toUpperCase() || 'AAPL';
+        fetch(`http://127.0.0.1:8000/api/history/${t}?timeframe=${currentTf}`)
+            .then(res => res.json()).then(data => renderChart(data))
+            .catch(err => {
+                myChart.clear();
+                myChart.setOption({ title: { text: '서버 연결 실패', left:'center', top:'center', textStyle:{color:'#e74c3c'} }});
+            });
+    }
+
+    function setTimeframe(tf) { currentTf = tf; searchStock(); }
+
+    searchStock();
+    loadPortfolio();
+    window.addEventListener('resize', () => myChart.resize());
+</script>
+</body>
+</html>
